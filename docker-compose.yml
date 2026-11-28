@@ -1,0 +1,36 @@
+services:
+  backend:
+    build: .
+    container_name: dnd_backend
+    ports:
+      - "8000:8000"
+    environment:
+      - POSTGRES_URL=postgresql://dnd_user:dnd_pass@postgres:5432/dnd_db
+      - QDRANT_URL=http://qdrant:6333
+    depends_on:
+      - postgres
+      - qdrant
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: dnd_postgres
+    environment:
+      - POSTGRES_USER=dnd_user
+      - POSTGRES_PASSWORD=dnd_pass
+      - POSTGRES_DB=dnd_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: dnd_qdrant
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+volumes:
+  postgres_data:
+  qdrant_data:
