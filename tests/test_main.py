@@ -7,7 +7,7 @@ client = TestClient(app)
 def test_health_check():
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "service": "ai-dnd-backend"}
+    assert response.json() == {"status": "ok", "service": "agentic-dungeon-backend"}
 
 
 def test_game_action():
