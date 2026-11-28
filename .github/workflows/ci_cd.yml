@@ -33,7 +33,7 @@ jobs:
         run: ruff check src tests
 
       - name: Run tests (Pytest)
-        run: pytest -v
+        run: python -m pytest -v
 
   build-and-push:
     name: Build & Push Docker Image
