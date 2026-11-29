@@ -202,9 +202,12 @@ data/srd/        корпус OGL SRD
 - **Бессоостоятельность → персистентность.** `history` ведёт клиент;
   персистентные сессии + состояние сцены уходят в Postgres за
   `InMemoryToolHandler`.
-- **CI/CD.** Compose + Dockerfile + GitHub Actions. Добавьте `LLM_BASE_URL` /
-  `LLM_MODEL` в backend-сервис, чтобы он доставал vLLM. Backend-образ гоняет RAG
-  на CPU — установите CPU-тоrch в Dockerfile ради более лёгкой сборки
+- **CI/CD.** GitHub Actions запускает Ruff, тесты и сборку Docker для `main` и
+  `feature/rag-gm-agent` (а также PR в `main`). При push образы публикуются в
+  GHCR с тегами; симуляция staging-деплоя остаётся только для `main`. Также
+  доступны Compose и Dockerfile. Добавьте `LLM_BASE_URL` / `LLM_MODEL` в
+  backend-сервис, чтобы он доставал vLLM. Backend-образ гоняет RAG на CPU —
+  установите CPU torch в Dockerfile ради более лёгкой сборки
   (см. примечание в `requirements.txt`).
 - **Фронтенд.** Общается с `:8000`; владеет разговорным циклом (собирает
   `history`).

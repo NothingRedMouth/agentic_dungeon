@@ -198,10 +198,12 @@ data/srd/        the OGL SRD corpus
 
 - **Statelessness → persistence.** `history` is client-managed; persistent
   sessions + scene state move to Postgres behind `InMemoryToolHandler`.
-- **CI/CD.** Compose + Dockerfile + GitHub Actions. Add `LLM_BASE_URL` /
-  `LLM_MODEL` to the backend service so it reaches vLLM. The backend image runs
-  RAG on CPU — install CPU torch in the Dockerfile for a leaner build (see the
-  `requirements.txt` note).
+- **CI/CD.** GitHub Actions runs Ruff, tests, and a Docker build for `main` and
+  `feature/rag-gm-agent` (and PRs to `main`). Pushes publish tagged images to
+  GHCR; the staging simulation remains `main`-only. Compose + Dockerfile are
+  also available. Add `LLM_BASE_URL` / `LLM_MODEL` to the backend service so it
+  reaches vLLM. The backend image runs RAG on CPU — install CPU torch in the
+  Dockerfile for a leaner build (see the `requirements.txt` note).
 - **Frontend.** Talks to `:8000`; owns the conversation loop (building
   `history`).
 - **Core ML.** vLLM model choice + RAG retrieval/rerank — this repo.
