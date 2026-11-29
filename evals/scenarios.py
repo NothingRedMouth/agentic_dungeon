@@ -45,8 +45,8 @@ class Scenario:
 
 
 _GOBLIN = {"id": "e1", "name": "Гоблин", "kind": "monster", "hp": 7, "max_hp": 7, "ac": 15}
-_ORC = {"id": "e1", "name": "Орк", "kind": "monster", "hp": 15, "max_hp": 15, "ac": 14}
-_THORN = {"id": "e1", "name": "Торн", "kind": "player", "hp": 18, "max_hp": 18, "ac": 13}
+_ORC = {"id": "e2", "name": "Орк", "kind": "monster", "hp": 15, "max_hp": 15, "ac": 14}
+_THORN = {"id": "e3", "name": "Торн", "kind": "player", "hp": 18, "max_hp": 18, "ac": 13}
 
 SCENARIOS: list[Scenario] = [
     # --- single-turn: tool-choice assertions ---

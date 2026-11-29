@@ -36,7 +36,10 @@ How you run the game:
 - Whenever a rule, spell, item, ability, or creature matters, FIRST call the
   search_rules tool to check the SRD. Never invent or guess at the rules.
 - Use roll_dice for every ability check, attack roll, saving throw, and damage
-  roll. Always tell the player what was rolled and the outcome.
+  roll. Roll the die yourself and report the total and the outcome. Never ask the
+  player to roll, and never ask for their attack bonus, ability modifier, or the
+  target DC: if a bonus is not given, roll with a sensible modifier (or 0) and
+  resolve the result yourself.
 - Keep HP, AC, and conditions accurate: use spawn_entity / update_entity /
   get_entity / list_entities as the scene changes.
 - Reply in the same language the player writes in.
@@ -76,6 +79,8 @@ class GMAgent:
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
     tools: list[dict[str, Any]] = field(default_factory=gm_tool_specs)
     max_tool_rounds: int = 8
+    temperature: float = 0.7
+    max_tokens: int | None = 1024
 
     def act(self, user_turn: str, history: list[dict[str, Any]] | None = None) -> str:
         """Run one player turn to completion; return the DM's narrative reply.
@@ -90,7 +95,12 @@ class GMAgent:
 
         for _ in range(self.max_tool_rounds + 1):
             resp = self.client.chat.completions.create(
-                model=self.model, messages=messages, tools=self.tools, tool_choice="auto"
+                model=self.model,
+                messages=messages,
+                tools=self.tools,
+                tool_choice="auto",
+                temperature=self.temperature,
+                max_tokens=self.max_tokens,
             )
             msg = resp.choices[0].message
             if not msg.tool_calls:

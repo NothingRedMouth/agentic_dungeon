@@ -84,8 +84,9 @@ def _run_scenario(client, rules, model: str, scenario: Scenario) -> ScenarioRun:
     problems: list[str] = []
     for idx, turn in enumerate(scenario.turns, start=1):
         before = len(rec.calls)
+        # Thread the running scene so later turns see earlier context.
+        narrative = agent.act(turn.prompt, history=conversation)
         conversation.append({"role": "user", "content": turn.prompt})
-        narrative = agent.act(turn.prompt)
         conversation.append({"role": "assistant", "content": narrative})
         turn_calls = [name for name, _a, _r in rec.calls[before:]]
         for p in _score_turn(turn, turn_calls):

@@ -28,6 +28,8 @@ def _build_agent() -> GMAgent:
         model=settings.llm_model,
         handler=handler,
         system_prompt=DEFAULT_SYSTEM_PROMPT,
+        temperature=settings.temperature,
+        max_tokens=settings.max_tokens,
     )
 
 

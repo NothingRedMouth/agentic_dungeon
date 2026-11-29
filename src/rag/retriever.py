@@ -48,7 +48,7 @@ class BM25:
     def __init__(self, docs: list[list[str]], k1: float = 1.5, b: float = 0.75) -> None:
         self.k1, self.b = k1, b
         self._tf: list[dict[str, int]] = []
-        self._dl = [0] * len(docs)
+        self._dl: list[int] = []
         df: dict[str, int] = {}
         for d in docs:
             freq: dict[str, int] = {}

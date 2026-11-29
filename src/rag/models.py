@@ -35,10 +35,11 @@ class Embedder:
     """Qwen3-Embedding-0.6B. ``encode`` returns L2-normalized vectors."""
 
     def __init__(self, model_name: str = settings.embed_model) -> None:
+        dtype = torch.float32 if settings.device == "cpu" else torch.bfloat16
         self.model = SentenceTransformer(
             model_name,
             device=settings.device,
-            model_kwargs={"dtype": torch.float32},
+            model_kwargs={"dtype": dtype},
         )
         try:
             self.dim = int(self.model.get_sentence_embedding_dimension())
@@ -50,7 +51,7 @@ class Embedder:
         if isinstance(texts, str):
             texts = [texts]
         if is_query:
-            texts = [f"Instruct: {QUERY_INSTRUCT}\nQuery:{t}" for t in texts]
+            texts = [f"Instruct: {QUERY_INSTRUCT}\nQuery: {t}" for t in texts]
         return self.model.encode(
             list(texts),
             normalize_embeddings=True,
@@ -65,10 +66,11 @@ class Reranker:
     def __init__(
         self, model_name: str = settings.rerank_model, max_chars: int = settings.rerank_max_chars
     ) -> None:
+        dtype = torch.float32 if settings.device == "cpu" else torch.bfloat16
         self.model = CrossEncoder(
             model_name,
             device=settings.device,
-            model_kwargs={"dtype": torch.float32},
+            model_kwargs={"dtype": dtype},
             prompts={"game": RERANK_INSTRUCT},
             default_prompt_name="game",
         )
