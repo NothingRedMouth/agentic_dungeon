@@ -26,3 +26,7 @@ venv/
 # Node
 node_modules/
 frontend/dist/
+
+# Локальные отчёты и office-документы (сознательно не в репозитории)
+Отчет_*.md
+Отчет_*.docx
