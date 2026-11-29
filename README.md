@@ -16,14 +16,57 @@ stack is covered in depth in the sections between the two.
 ## Architecture
 
 ```mermaid
-flowchart LR
-    P["Player action (JSON)"] --> API["FastAPI :8000"]
-    API --> GM["GM agent — tool loop"]
-    GM -- "search_rules" --> RAG["RAG retriever"]
-    GM -- "dice / entities" --> STATE["Scene state<br/>in-memory → Postgres"]
-    GM -- "chat/completions" --> VLLM["vLLM<br/>Qwen3.8-27B-NVFP4 :9999"]
-    RAG -- "dense + BM25 → RRF" --> QD["Qdrant :6333<br/>~2k SRD passages"]
-    RAG -- "top-15 → rerank → top-8" --> QD
+flowchart TD
+    subgraph FE["Frontend · React + Electron"]
+        UI["Player UI"]
+        DMS["DungeonMasterService<br/>one interface, two impls"]
+        MOCK["MockDM<br/>canned replies + client d20"]
+        HTTP["HttpDM<br/>Vite → :8000, line-by-line pacing"]
+    end
+
+    subgraph BE["Backend · FastAPI :8000"]
+        ACT["POST /api/v1/action<br/>{ prompt, history }"]
+        HLT["GET /health"]
+        CONF["config.py · .env"]
+    end
+
+    subgraph CORE["Core ML · GM agent"]
+        L["tool loop<br/>bounded ≤ 8 rounds"]
+        TOOLS["search_rules · roll_dice<br/>spawn / update / get / list_entity"]
+    end
+
+    subgraph RAG["Hybrid RAG · src/rag"]
+        R["Retriever"]
+        BM["BM25<br/>top-30 · length-norm"]
+        DE["Qwen3-Embedding-0.6B<br/>top-30"]
+        FF["RRF<br/>top-15"]
+        RR["Qwen3-Reranker-0.6B · CPU<br/>top-8"]
+    end
+
+    subgraph ST["Stores & serving"]
+        VM["vLLM :9999<br/>Qwen3.8-27B-NVFP4<br/>MTP · FP8 KV · prefix cache"]
+        QD["Qdrant :6333<br/>dnd_rules · ~2k SRD passages"]
+        MEM["InMemoryToolHandler<br/>scene state (dict)"]
+        PG["Postgres :5432<br/>persistence seam (backend)"]
+    end
+
+    UI --> DMS
+    DMS -->|"VITE_USE_API=true"| HTTP
+    DMS -->|"offline"| MOCK
+    HTTP -- "JSON" --> ACT
+    HLT -. "dependency-free" .-> CONF
+    ACT --> L
+    L --> TOOLS
+    TOOLS -- "search_rules" --> R
+    TOOLS -- "dice / entities" --> MEM
+    L <-->|"chat/completions · tools + results"| VM
+    R --> BM
+    R --> DE
+    BM --> FF
+    DE --> FF
+    FF --> RR
+    RR -- "top-8 passages" --> L
+    MEM -. "swap in, no loop change" .-> PG
 ```
 
 A player action drives the GM agent's tool loop. It grounds the narrative in the

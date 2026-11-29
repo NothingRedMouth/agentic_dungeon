@@ -16,14 +16,57 @@ ML-стека разобрано по существу в разделах ме�
 ## Архитектура
 
 ```mermaid
-flowchart LR
-    P["Действие игрока (JSON)"] --> API["FastAPI :8000"]
-    API --> GM["GM-агент — tool loop"]
-    GM -- "search_rules" --> RAG["RAG-ретривер"]
-    GM -- "dice / entities" --> STATE["Состояние сцены<br/>in-memory → Postgres"]
-    GM -- "chat/completions" --> VLLM["vLLM<br/>Qwen3.8-27B-NVFP4 :9999"]
-    RAG -- "dense + BM25 → RRF" --> QD["Qdrant :6333<br/>~2k пассивов SRD"]
-    RAG -- "top-15 → rerank → top-8" --> QD
+flowchart TD
+    subgraph FE["Фронтенд · React + Electron"]
+        UI["UI игрока"]
+        DMS["DungeonMasterService<br/>один интерфейс, две реализации"]
+        MOCK["MockDM<br/>готовые ответы + d20 на клиенте"]
+        HTTP["HttpDM<br/>Vite → :8000, построчно"]
+    end
+
+    subgraph BE["Backend · FastAPI :8000"]
+        ACT["POST /api/v1/action<br/>{ prompt, history }"]
+        HLT["GET /health"]
+        CONF["config.py · .env"]
+    end
+
+    subgraph CORE["Ядро ML · GM-агент"]
+        L["tool loop<br/>лимит ≤ 8 раундов"]
+        TOOLS["search_rules · roll_dice<br/>spawn / update / get / list_entity"]
+    end
+
+    subgraph RAG["Гибридный RAG · src/rag"]
+        R["Retriever"]
+        BM["BM25<br/>top-30 · нормализация длины"]
+        DE["Qwen3-Embedding-0.6B<br/>top-30"]
+        FF["RRF<br/>top-15"]
+        RR["Qwen3-Reranker-0.6B · CPU<br/>top-8"]
+    end
+
+    subgraph ST["Хранилища и serving"]
+        VM["vLLM :9999<br/>Qwen3.8-27B-NVFP4<br/>MTP · FP8 KV · prefix cache"]
+        QD["Qdrant :6333<br/>dnd_rules · ~2k отрывков SRD"]
+        MEM["InMemoryToolHandler<br/>состояние сцены (dict)"]
+        PG["Postgres :5432<br/>шов персистентности (backend)"]
+    end
+
+    UI --> DMS
+    DMS -->|"VITE_USE_API=true"| HTTP
+    DMS -->|"офлайн"| MOCK
+    HTTP -- "JSON" --> ACT
+    HLT -. "без зависимостей" .-> CONF
+    ACT --> L
+    L --> TOOLS
+    TOOLS -- "search_rules" --> R
+    TOOLS -- "кубики / сущности" --> MEM
+    L <-->|"chat/completions · инструменты + результаты"| VM
+    R --> BM
+    R --> DE
+    BM --> FF
+    DE --> FF
+    FF --> RR
+    RR -- "top-8 отрывков" --> L
+    MEM -. "подстановка, без смены цикла" .-> PG
 ```
 
 Действие игрока запускает tool loop GM-агента. Он заземляет нарратив в SRD через
