@@ -3,39 +3,30 @@ services:
     build: .
     container_name: dnd_backend
     ports:
-      - "8000:8000"
+      - "8001:8001"
     env_file:
       - .env
     environment:
-      - POSTGRES_URL=postgresql://${POSTGRES_USER:-dnd_user}:${POSTGRES_PASSWORD:-dnd_pass}@postgres:5432/${POSTGRES_DB:-dnd_db}
-      - QDRANT_URL=http://qdrant:6333
+      # RAG reaches the sibling Qdrant container over the compose network.
+      QDRANT_URL: http://qdrant:6333
+      # The player backend's session/scene store (SQLite) lives on a named
+      # volume so campaigns survive container restarts and image rebuilds.
+      BACKEND_DB_PATH: /app/data/sessions.sqlite3
+      # LLM_* (the vLLM endpoint) and the retrieval knobs come from .env.
+    extra_hosts:
+      # Lets LLM_BASE_URL=http://host.docker.internal:9999/v1 reach a vLLM you
+      # run on the host (the RTX 5090) from inside this container.
+      - "host.docker.internal:host-gateway"
     depends_on:
-      postgres:
-        condition: service_healthy
       qdrant:
         condition: service_healthy
+    volumes:
+      - backend_data:/app/data
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
       interval: 15s
       timeout: 5s
       retries: 3
-
-  postgres:
-    image: postgres:16-alpine
-    container_name: dnd_postgres
-    environment:
-      - POSTGRES_USER=${POSTGRES_USER:-dnd_user}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-dnd_pass}
-      - POSTGRES_DB=${POSTGRES_DB:-dnd_db}
-    ports:
-      - "5432:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dnd_user} -d ${POSTGRES_DB:-dnd_db}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
 
   qdrant:
     image: qdrant/qdrant:latest
@@ -51,5 +42,5 @@ services:
       retries: 5
 
 volumes:
-  postgres_data:
+  backend_data:
   qdrant_data:
