@@ -1,1 +1,134 @@
-# agentic_dungeon
+# Agentic Dungeon
+
+An AI Game Master for D&D 5e — and beyond. An LLM DM grounded in the System
+Reference Document via RAG, which calls tools itself: it checks the rules, rolls
+dice, and keeps the scene's entities (HP/AC/conditions) accurate. The core ML
+stack — model serving + RAG + the GM agent + API — lives here; the frontend and
+persistent session storage plug in at the seams below.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    P["Player action (JSON)"] --> API["FastAPI :8000"]
+    API --> GM["GM agent — tool loop"]
+    GM -- "search_rules" --> RAG["RAG retriever"]
+    GM -- "dice / entities" --> STATE["Scene state<br/>in-memory → Postgres"]
+    GM -- "chat/completions" --> VLLM["vLLM<br/>Qwen3.8-27B-NVFP4 :9999"]
+    RAG -- "dense + BM25 → RRF" --> QD["Qdrant :6333<br/>~2k SRD passages"]
+    RAG -- "top-15 → rerank → top-8" --> QD
+```
+
+A player action drives the GM agent's tool loop. It grounds the narrative in the
+SRD with `search_rules` and keeps the scene honest with the game-state tools
+(`roll_dice`, `spawn_entity`, `update_entity`, `get_entity`, `list_entities`).
+Retrieval is hybrid — Qwen3 dense embeddings + BM25, fused by RRF, the top 15
+reranked by a Qwen3 reranker (CPU) down to 8 passages.
+
+### Components
+
+| Service  | Port | What it is |
+|----------|------|------------|
+| vLLM     | 9999 | `nvidia/Qwen3.8-27B-NVFP4`, OpenAI-compatible; MTP speculative decode, FP8 KV, prefix caching |
+| Qdrant   | 6333 | Hybrid vector store, collection `dnd_rules` (~2k SRD v5.1 passages) |
+| FastAPI  | 8000 | The GM API: `/health`, `/api/v1/action` |
+| Postgres | 5432 | *Backend lane* — persistent scene / session state |
+
+## Running the stack
+
+**vLLM** (separate, GPU — not in compose):
+
+```bash
+/home/ilya_dev/vllm/.venv/bin/vllm serve nvidia/Qwen3.8-27B-NVFP4 \
+  --host 0.0.0.0 --port 9999 \
+  --enable-auto-tool-choice --tool-call-parser qwen3_coder \
+  --reasoning-parser qwen3 \
+  --speculative-config '{"method":"mtp","num_speculative_tokens":2}' \
+  --kv-cache-dtype fp8 --enable-prefix-caching --gpu-memory-utilization 0.95
+```
+
+**API + Qdrant + Postgres** — currently run from this repo's venv:
+
+```bash
+.venv/bin/python -m uvicorn src.main:app --host 0.0.0.0 --port 8000
+```
+
+`docker-compose.yml` defines the same three services (plus volumes) for the
+CI/CD lane. ⚠️ It does **not** set `LLM_BASE_URL` / `LLM_MODEL`, so a composed
+API cannot reach a separate vLLM host yet — wire those two env vars before
+compose is a drop-in run path.
+
+**RAG index** — built once from the SRD corpus:
+
+```
+data/srd/OGL-SRD5/D&D 5E SRD v5.1 Compilation.md  →  src.rag.indexer  →  Qdrant
+```
+
+## API
+
+`POST /api/v1/action` — one player turn. The conversation is **stateless**: the
+client owns `history` (append each turn and send it back), so session
+persistence is a clean backend seam.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/action \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt": "I search the room.", "history": []}'
+```
+
+Request:
+
+```json
+{ "prompt": "str", "history": [{ "role": "user|assistant", "content": "str" }] }
+```
+
+Response:
+
+```json
+{ "narrative": "str" }
+```
+
+Any agent/upstream failure returns `502` with a `detail` — never a crash.
+
+## Latency (measured, RTX 5090)
+
+| Stage                          | Time |
+|--------------------------------|------|
+| vLLM generation                | ~126 tok/s |
+| `search_rules` (RAG, CPU rerank) | ~5.5s / call |
+| End-to-end turn, no RAG        | ~2.5s |
+| End-to-end turn, with RAG      | ~5.5–9s |
+
+The RAG path is the latency floor: the CPU cross-encoder rerank dominates. The
+levers that cut it from ~24s to ~5.5s are `FUSED_TOP_K=15` (rerank only the top
+RRF candidates) and `RERANK_MAX_CHARS=900` (score a bounded prefix, return the
+full text) — see `src/rag/models.py`. A GPU reranker is the next step.
+
+## Project layout
+
+```
+src/
+  config.py      env-driven settings (ports, models, retrieval knobs)
+  main.py        FastAPI app + /api/v1/action
+  gm/
+    agent.py     GMAgent — the tool loop over the LLM
+    tools.py     game-state tools + InMemoryToolHandler (scene state)
+  rag/
+    models.py    embedder, reranker, RRF, hybrid scoring
+    indexer.py   build the Qdrant index from the SRD
+    retriever.py Retriever + the search_rules tool spec
+tests/
+data/srd/        the OGL SRD corpus
+```
+
+## Team seams
+
+- **Statelessness → persistence.** `history` is client-managed; persistent
+  sessions + scene state move to Postgres behind `InMemoryToolHandler`.
+- **CI/CD.** Compose + Dockerfile + GitHub Actions. Add `LLM_BASE_URL` /
+  `LLM_MODEL` to the backend service so it reaches vLLM. The backend image runs
+  RAG on CPU — install CPU torch in the Dockerfile for a leaner build (see the
+  `requirements.txt` note).
+- **Frontend.** Talks to `:8000`; owns the conversation loop (building
+  `history`).
+- **Core ML.** vLLM model choice + RAG retrieval/rerank — this repo.
