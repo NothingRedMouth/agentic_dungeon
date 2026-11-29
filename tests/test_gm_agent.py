@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pydantic
 import pytest
 
-from src.gm.agent import GMAgent, CompositeToolHandler, gm_tool_specs
+from src.gm.agent import CompositeToolHandler, GMAgent, gm_tool_specs
 from src.gm.tools import InMemoryToolHandler, RecordingToolHandler, SpawnEntityArgs
 
 
@@ -127,6 +127,45 @@ def test_raises_when_no_final_reply():
     client = MockOpenAI([_msg(tool_calls=[_tc("x", "roll_dice", {"sides": 20})]) for _ in range(10)])
     with pytest.raises(RuntimeError, match="tool rounds"):
         _agent(client, max_tool_rounds=3).act("go")
+
+
+def test_empty_final_is_retried_until_content():
+    # First final turn is empty (Qwen3 flake); the nudged retry returns content.
+    client = MockOpenAI([_msg(content=""), _msg(content="The goblins circle you.")])
+    reply = _agent(client).act("Attack!")
+    assert reply == "The goblins circle you."
+    assert client._n == 2
+    assert client.requests[1][-1] == {"role": "user", "content": "Please write your narrative reply now."}
+
+
+def test_empty_final_retries_multiple_times():
+    client = MockOpenAI([_msg(content=""), _msg(content=None), _msg(content="Done.")])
+    reply = _agent(client).act("Roll.")
+    assert reply == "Done."
+    assert client._n == 3
+
+
+def test_empty_final_exhausts_retries():
+    # Model keeps returning empty; after max_empty_retries it gives up and returns "".
+    client = MockOpenAI([_msg(content="") for _ in range(4)])
+    reply = _agent(client, max_empty_retries=3).act("go")
+    assert reply == ""
+    assert client._n == 4
+
+
+def test_nudged_retry_can_return_tool_calls():
+    # First final is empty; the nudged retry comes back with a tool call, which the
+    # loop must execute (not swallow into the retry path).
+    client = MockOpenAI(
+        [
+            _msg(content=""),
+            _msg(tool_calls=[_tc("t1", "roll_dice", {"sides": 6})]),
+            _msg(content="Rolled."),
+        ]
+    )
+    reply = _agent(client).act("go")
+    assert reply == "Rolled."
+    assert client._n == 3
 
 
 def test_recording_tool_handler_logs_dispatch():

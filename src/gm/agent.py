@@ -81,6 +81,19 @@ class GMAgent:
     max_tool_rounds: int = 8
     temperature: float = 0.7
     max_tokens: int | None = 1024
+    max_empty_retries: int = 3
+
+    def _create(self, messages: list[dict[str, Any]]):
+        """One chat completion with the agent's tools; return the assistant message."""
+        resp = self.client.chat.completions.create(
+            model=self.model,
+            messages=messages,
+            tools=self.tools,
+            tool_choice="auto",
+            temperature=self.temperature,
+            max_tokens=self.max_tokens,
+        )
+        return resp.choices[0].message
 
     def act(self, user_turn: str, history: list[dict[str, Any]] | None = None) -> str:
         """Run one player turn to completion; return the DM's narrative reply.
@@ -94,15 +107,15 @@ class GMAgent:
         messages.append({"role": "user", "content": user_turn})
 
         for _ in range(self.max_tool_rounds + 1):
-            resp = self.client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                tools=self.tools,
-                tool_choice="auto",
-                temperature=self.temperature,
-                max_tokens=self.max_tokens,
-            )
-            msg = resp.choices[0].message
+            msg = self._create(messages)
+            # A content-less final turn is an intermittent Qwen3 flake: nudge the
+            # model to actually narrate (bounded) before accepting an empty reply.
+            nudges = 0
+            while not msg.tool_calls and not (msg.content or "").strip() and nudges < self.max_empty_retries:
+                messages.append(_assistant_message(msg))
+                messages.append({"role": "user", "content": "Please write your narrative reply now."})
+                msg = self._create(messages)
+                nudges += 1
             if not msg.tool_calls:
                 return msg.content or ""
             messages.append(_assistant_message(msg))
