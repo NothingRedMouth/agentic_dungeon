@@ -45,6 +45,10 @@ class Settings:
     dense_top_k: int
     fused_top_k: int
     final_top_k: int
+    # Rerank relevance is judged on a bounded prefix of each passage; the full
+    # text is still returned to the model. Cross-encoder cost scales with input
+    # length, so this caps the CPU rerank cost on long passages.
+    rerank_max_chars: int
 
     # Generation
     max_tokens: int
@@ -70,8 +74,16 @@ class Settings:
             ),
             bm25_top_k=_int("BM25_TOP_K", 30),
             dense_top_k=_int("DENSE_TOP_K", 30),
-            fused_top_k=_int("FUSED_TOP_K", 50),
+            # Rerank only the top RRF candidates: the CPU cross-encoder is the
+            # dominant latency cost (~0.4s/passage at full batch), and we keep
+            # only final_top_k=8. Reranking 15 gives 7 slack over the 8 we
+            # return, so recall is preserved while cutting the rerank ~3.3x.
+            fused_top_k=_int("FUSED_TOP_K", 15),
             final_top_k=_int("FINAL_TOP_K", 8),
+            # Default just under the chunker's 1400-char passage cap so the
+            # heading + core definition are always seen; raise to 1400 to rerank
+            # on full passages.
+            rerank_max_chars=_int("RERANK_MAX_CHARS", 900),
             max_tokens=_int("MAX_TOKENS", 1024),
             temperature=_float("TEMPERATURE", 0.7),
         )

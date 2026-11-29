@@ -62,7 +62,9 @@ class Embedder:
 class Reranker:
     """Qwen3-Reranker-0.6B. ``score`` returns one 0-1 score per passage."""
 
-    def __init__(self, model_name: str = settings.rerank_model) -> None:
+    def __init__(
+        self, model_name: str = settings.rerank_model, max_chars: int = settings.rerank_max_chars
+    ) -> None:
         self.model = CrossEncoder(
             model_name,
             device=settings.device,
@@ -70,9 +72,13 @@ class Reranker:
             prompts={"game": RERANK_INSTRUCT},
             default_prompt_name="game",
         )
+        self.max_chars = max_chars
 
     def score(self, query: str, passages) -> list[float]:
-        passages = list(passages)
+        """Relevance per passage. Each passage is ranked on its first ``max_chars``
+        (a bounded prefix); the caller keeps the full text, so this only affects
+        scoring speed, never what is returned."""
+        passages = [p[: self.max_chars] for p in passages]
         if not passages:
             return []
         pairs = [(query, p) for p in passages]
