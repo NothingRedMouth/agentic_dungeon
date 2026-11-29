@@ -75,7 +75,7 @@ class GMAgent:
     handler: ToolHandler
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
     tools: list[dict[str, Any]] = field(default_factory=gm_tool_specs)
-    max_tool_rounds: int = 5
+    max_tool_rounds: int = 8
 
     def act(self, user_turn: str, history: list[dict[str, Any]] | None = None) -> str:
         """Run one player turn to completion; return the DM's narrative reply.
