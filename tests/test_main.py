@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+
 from src.main import app
 
 client = TestClient(app)
@@ -13,7 +14,7 @@ def test_health_check():
 def test_game_action(monkeypatch):
     from types import SimpleNamespace
 
-    from src.gm.agent import GMAgent, CompositeToolHandler
+    from src.gm.agent import CompositeToolHandler, GMAgent
     from src.gm.tools import InMemoryToolHandler
 
     class StubRules:

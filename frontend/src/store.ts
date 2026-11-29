@@ -42,7 +42,10 @@ export const useStore = create<Store>()(persist((set, get) => ({
   setTheme: (theme) => set({ theme }),
   setAccent: (accent) => set({ accent }),
   setCustomToken: (key, value) => set((state) => ({ customTokens: { ...state.customTokens, [key]: value } })),
-  clearMessages: () => set({ messages: [] }),
+  clearMessages: () => {
+    dungeonMaster.reset()
+    set({ messages: [] })
+  },
   stopGeneration: () => activeController?.abort(),
   sendMessage: async (content) => {
     if (!content.trim() || get().isGenerating) return

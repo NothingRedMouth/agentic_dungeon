@@ -3,6 +3,11 @@ import type { Message } from '../domain'
 export interface DungeonMasterService {
   reply(history: Message[], signal?: AbortSignal): AsyncGenerator<string>
   rollD20(signal?: AbortSignal): Promise<number>
+  /**
+   * Drop any live backend session so the next turn starts a clean one — the
+   * "new game" boundary (the player's "Очистить текущую историю" button).
+   */
+  reset(): void
 }
 
 const replies = [
@@ -32,30 +37,62 @@ export class MockDungeonMasterService implements DungeonMasterService {
       yield word
     }
   }
+
+  reset(): void {
+    // The mock keeps no server-side state; nothing to drop.
+  }
 }
 
+/** localStorage key for the live backend session id. */
+const SESSION_STORAGE_KEY = 'dungeon-gm-session-id'
+
 /**
- * Live AI-GM backend: posts a player turn to the core FastAPI endpoint
- * (`/api/v1/action`, proxied by Vite to the :8000 core). The core runs the full
- * agent loop — the open-source LLM + RAG `search_rules` over the SRD — and
- * returns the finished narrative, which we pace line-by-line so the UI keeps
- * its "typing" feel. The conversation history is passed through verbatim — the
- * core owns the DM system message and prepends it, so we must not inject one
- * ourselves (a second system message mid-list is rejected by vLLM).
+ * Live AI-GM backend: talks to the player backend (`backend.app`) over the
+ * Vite-proxied `/api/v1/*` routes.
+ *
+ * The backend is **session-based** — it owns the conversation history and the
+ * scene state (HP/AC/conditions) in SQLite, so each player turn is a single
+ * `{ prompt }` to the session's `/actions` endpoint and we never ship history.
+ * The first turn lazily creates a session; its id is persisted to localStorage
+ * so a page reload resumes the same campaign. `reset()` drops it so the next
+ * turn opens a clean session ("new game").
  */
 export class HttpDungeonMasterService implements DungeonMasterService {
+  private sessionId: string | null =
+    typeof window !== 'undefined' ? window.localStorage.getItem(SESSION_STORAGE_KEY) : null
+
+  reset(): void {
+    this.sessionId = null
+    if (typeof window !== 'undefined') window.localStorage.removeItem(SESSION_STORAGE_KEY)
+  }
+
+  private async ensureSession(signal?: AbortSignal): Promise<string> {
+    if (this.sessionId) return this.sessionId
+    const response = await fetch('/api/v1/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt_profile: 'default' }),
+      signal,
+    })
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => '')).slice(0, 300)
+      throw new Error(`GM session ${response.status}${detail ? ` — ${detail}` : ''}`)
+    }
+    const data = (await response.json()) as { session_id: string }
+    this.sessionId = data.session_id
+    if (typeof window !== 'undefined') window.localStorage.setItem(SESSION_STORAGE_KEY, data.session_id)
+    return data.session_id
+  }
+
   async *reply(history: Message[], signal?: AbortSignal): AsyncGenerator<string> {
     const last = history[history.length - 1]
     const prompt = last ? last.content : ''
-    const prior = history.slice(0, -1).map((message) => ({
-      role: message.role,
-      content: message.content,
-    }))
+    const sessionId = await this.ensureSession(signal)
 
-    const response = await fetch('/api/v1/action', {
+    const response = await fetch(`/api/v1/sessions/${sessionId}/actions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, history: prior }),
+      body: JSON.stringify({ prompt }),
       signal,
     })
     if (!response.ok) {

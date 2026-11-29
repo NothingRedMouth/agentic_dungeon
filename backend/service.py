@@ -8,14 +8,14 @@ global agent, and so tests can inject a fake factory with no GPU/network.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable
-
-from src.gm.tools import InMemoryToolHandler, RecordingToolHandler, ToolHandler
+from typing import TYPE_CHECKING, Any
 
 from backend.plugins import ActionContext, PluginManager
 from backend.prompts import PromptRegistry
 from backend.storage import SessionRecord, SessionStore
+from src.gm.tools import InMemoryToolHandler, RecordingToolHandler, ToolHandler
 
 if TYPE_CHECKING:
     from src.gm.agent import GMAgent
@@ -194,7 +194,7 @@ class GameBackend:
         try:
             agent = self._agent_factory(ctx.system_prompt, recorder)
             narrative = agent.act(ctx.user_turn, history=history)
-        except Exception as exc:  # noqa: BLE001  # API boundary: upstream failures -> 502
+        except Exception as exc:  # API boundary: upstream failures -> 502
             raise AgentFailed(f"{type(exc).__name__}: {exc}") from exc
 
         narrative = self.plugins.after_action(ctx, narrative)

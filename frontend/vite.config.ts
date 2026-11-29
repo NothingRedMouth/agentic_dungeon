@@ -8,8 +8,9 @@ export default defineConfig({
     host: 'localhost',
     port: 5173,
     proxy: {
-      // Forward the GM core API so the UI can call relative /api/v1/* without CORS.
-      '/api': { target: 'http://localhost:8000', changeOrigin: true },
+      // Forward the player backend (backend.app) so the UI calls relative
+      // /api/v1/* without CORS.
+      '/api': { target: 'http://localhost:8001', changeOrigin: true },
     },
   },
 })
