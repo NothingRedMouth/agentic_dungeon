@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+
+# Data / models / logs
+data/
+*.log
+core
+
+# Qdrant runtime index (149 MB, regenerable via src.rag.indexer)
+infra/qdrant/
