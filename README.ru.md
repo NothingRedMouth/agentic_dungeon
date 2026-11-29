@@ -5,8 +5,13 @@
 ИИ-мастер (GM) для D&D 5e — и не только. LLM-DM, «заземлённый» в System
 Reference Document через RAG, который сам вызывает инструменты: сверяется с
 правилами, бросает кубики и держит в точности сущности сцены (HP/AC/статусы).
-Ядро ML-стека — serving модели + RAG + GM-агент + API — живёт здесь; фронтенд и
-персистентное хранение сессий подключаются по швам, описанным ниже.
+
+Весь продукт живёт в этом одном репозитории и разбит на четыре направления:
+**ядро ML** (serving модели, ретривал RAG, GM-агент), **backend** (FastAPI-API,
+хостинг сервисов, шов персистентности), **фронтенд** (React + Electron клиент
+для игрока) и **CI/CD** (контроль качества и конвейер образов). Каждое
+направление описано в [Командные направления](#командные-направления); ядро
+ML-стека разобрано по существу в разделах между ними.
 
 ## Архитектура
 
@@ -179,36 +184,103 @@ LLM — это переменная, поэтому прогон недетер�
 
 ```
 src/
-  config.py      настройки из env (порты, модели, параметры ретривала)
-  main.py        FastAPI-приложение + /api/v1/action
+  config.py        настройки из env (порты, модели, параметры ретривала)
+  main.py          FastAPI-приложение + /api/v1/action
   gm/
-    agent.py     GMAgent — tool loop поверх LLM
-    tools.py     game-state инструменты + InMemoryToolHandler (состояние сцены)
+    agent.py       GMAgent — tool loop поверх LLM
+    tools.py       game-state инструменты + InMemoryToolHandler (состояние сцены)
   rag/
-    models.py    эмбеддер, рейнкер, RRF, гибридное скоринг
-    indexer.py   сборка Qdrant-индекса из SRD
-    retriever.py Retriever + спека инструмента search_rules
+    models.py      эмбеддер, рейнкер, RRF, гибридное скоринг
+    chunker.py     чанкование пассивов SRD
+    indexer.py     сборка Qdrant-индекса из SRD
+    retriever.py   Retriever + спека инструмента search_rules
 evals/
-  scenarios.py   фиксированный набор сценариев D&D 5e (многоходовые, assert по инструментам)
-  judge.py       нарративный судья — второй LLM оценивает поток игрок↔DM
-  run_eval.py    регрессионный харнесс живого стека (выбор инструментов + судья)
+  scenarios.py     фиксированный набор сценариев D&D 5e (многоходовые, assert по инструментам)
+  judge.py         нарративный судья — второй LLM оценивает поток игрок↔DM
+  run_eval.py      регрессионный харнесс живого стека (выбор инструментов + судья)
 tests/
-  test_judge.py  детерминированные тесты JSON-парсинга нарративного судьи
-data/srd/        корпус OGL SRD
+  test_main.py     тесты API — /health + /api/v1/action с мокнутым GM-агентом
+  test_gm_agent.py loop GM-агента — диспатч инструментов, history, max-rounds, запись
+  test_judge.py    детерминированные тесты JSON-парсинга нарративного судьи
+frontend/          React + Electron клиент (см. frontend/README.md)
+  src/             main.tsx, domain.ts, store.ts, services/ (GM service), ui/
+  electron/        main.cjs + preload.cjs — desktop-оболочка
+.github/
+  workflows/
+    ci_cd.yml      линт + тесты + Docker→GHCR образ + симуляция staging
+infra/
+  qdrant/          локальное хранилище Qdrant (коллекция dnd_rules)
+data/srd/          корпус OGL SRD
+.env.example       шаблон переменных окружения
 ```
 
-## Швы для команды
+## Командные направления
 
-- **Бессоостоятельность → персистентность.** `history` ведёт клиент;
-  персистентные сессии + состояние сцены уходят в Postgres за
-  `InMemoryToolHandler`.
-- **CI/CD.** GitHub Actions запускает Ruff, тесты и сборку Docker для `main` и
-  `feature/rag-gm-agent` (а также PR в `main`). При push образы публикуются в
-  GHCR с тегами; симуляция staging-деплоя остаётся только для `main`. Также
-  доступны Compose и Dockerfile. Добавьте `LLM_BASE_URL` / `LLM_MODEL` в
-  backend-сервис, чтобы он доставал vLLM. Backend-образ гоняет RAG на CPU —
-  установите CPU torch в Dockerfile ради более лёгкой сборки
-  (см. примечание в `requirements.txt`).
-- **Фронтенд.** Общается с `:8000`; владеет разговорным циклом (собирает
-  `history`).
-- **Ядро ML.** Выбор модели vLLM + ретривал/рейнк RAG — этот репозиторий.
+Репозиторий — один продукт, который ведут четыре направления. У каждого своя
+поверхность и чистый шов к следующему.
+
+| Направление | Что ведёт                                                         | Где живёт                                                        |
+|-------------|-------------------------------------------------------------------|------------------------------------------------------------------|
+| Ядро ML     | serving vLLM, ретривал/рейнк RAG, tool loop GM-агента              | `src/gm/`, `src/rag/`, `evals/`                                 |
+| Backend     | FastAPI-API, хостинг сервисов, шов stateless→persistent            | `src/main.py`, `docker-compose.yml`, `Dockerfile`, `requirements.txt` |
+| Фронтенд    | React + Electron клиент для игрока                                | `frontend/`                                                     |
+| CI/CD       | контроль качества, конвейер Docker→GHCR, симуляция деплоя          | `.github/workflows/ci_cd.yml`                                   |
+
+### Ядро ML
+
+Мозг. vLLM сервит `nvidia/Qwen3.8-27B-NVFP4` (OpenAI-совместимый, `:9999`);
+RAG заземляет его — коллекция `dnd_rules` в Qdrant (~2k пассивов SRD), гибридный
+ретривал (dense Qwen3 + BM25, слияние RRF), топ-15 перерейнкивается Qwen3
+кросс-энкодером на CPU до 8; tool loop `GMAgent` гоняет шесть игровых
+инструментов (`search_rules`, `roll_dice`, `spawn_entity`, `update_entity`,
+`get_entity`, `list_entities`). Это направление владеет выбором модели и
+кнопками ретривала/рейнка (`src/config.py`). Подробно:
+[Запуск стека](#запуск-стека),
+[Латентность](#латентность-замерено-rtx-5090),
+[Эвалы и регрессионное тестирование](#эвалы-и-регрессионное-тестирование).
+
+### Backend
+
+API и его хостинг. `src/main.py` — FastAPI-приложение (`AgenticDungeon API`,
+v0.3.0) с `GET /health` и `POST /api/v1/action` — см. [API](#api). Разговор
+**бессостоятельный** (stateless): `history` ведёт клиент; агент строится лениво
+на первом вызове action (RAG-модели и vLLM-клиент дороги в создании, а `/health`
+должен остаться без зависимостей), с конечным vLLM-таймаутом (180s read / 5s
+connect, 2 ретраи), чтобы оборванный апстрим возвращал `502`, а не краш.
+Состояние сцены — в `InMemoryToolHandler`; **персистентные сессии + состояние
+сцены → Postgres — это открытый шов**, которым владеет это направление.
+Инфраструктурный каркас — в `docker-compose.yml` (backend + `postgres:16-alpine`
++ `qdrant`, с healthcheck и именованными volumes), `Dockerfile`
+(python:3.11-slim → `uvicorn src.main:app :8000`), `requirements.txt` и
+`.env.example`. Compose пока не задаёт `LLM_BASE_URL` / `LLM_MODEL`, так что это
+каркас, пока они не укажут на реальный vLLM-хост; backend-образ гоняет RAG на
+CPU (см. примечание про CPU torch в `requirements.txt`).
+
+### Фронтенд
+
+Клиент для игрока — чат с GM, roster партии и 3D-d20. React 19 + TypeScript,
+Vite 6, Zustand (persist), Three.js + Cannon-es (кубик с физикой), Framer
+Motion, React Markdown; работает в браузере или как desktop-приложение на
+Electron 33 (electron-builder: Linux AppImage/DEB, Windows NSIS, macOS DMG). С
+backend он общается через шов `DungeonMasterService`: `VITE_USE_API=true`
+выбирает живой `HttpDungeonMasterService`, который каждый ход постит в
+`/api/v1/action` (проксируется Vite на `:8000`) и выводит полученный нарратив
+построчно; без этого флага оффлайн-`MockDungeonMasterService` гоняет UI вообще
+без backend. Из `frontend/`: `npm install`, `npm run dev` (браузер),
+`npm run electron:dev` / `electron:build` (desktop), `npm run build`,
+`npm run lint`. Подробности — в `frontend/README.md` (+ `README.ru.md`).
+
+### CI/CD
+
+`.github/workflows/ci_cd.yml`, запускается на push в `main` и
+`feature/rag-gm-agent` и на PR в `main`. Три задачи, по порядку:
+1. **`lint-and-test`** — `ruff check src tests` + `python -m pytest`, Python 3.11
+   на `ubuntu-latest`.
+2. **`build-image`** — собирает `Dockerfile` → `ghcr.io/<repo>`; теги (branch,
+   PR, SHA и `latest` на ветке по умолчанию); при push пушит, на PR — только
+   сборка.
+3. **`deploy-simulation`** — симуляция staging-деплоя только для `main`
+   (пока echo-заглушка, не реальный деплой).
+
+Именно детерминированный слой тестов держит зелёным без GPU и живого LLM —
+см. [Эвалы и регрессионное тестирование](#эвалы-и-регрессионное-тестирование).
