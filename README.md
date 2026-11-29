@@ -196,6 +196,9 @@ data/srd/        the OGL SRD corpus
 
 ## Team seams
 
+- **Player backend (`backend/`).** Persistent sessions, history and scene state in
+  SQLite (Postgres seam), versioned prompt profiles and plugins on top of
+  `GMAgent`; a separate FastAPI service on `:8001`. See `backend/README.md`.
 - **Statelessness → persistence.** `history` is client-managed; persistent
   sessions + scene state move to Postgres behind `InMemoryToolHandler`.
 - **CI/CD.** Compose + Dockerfile + GitHub Actions. Add `LLM_BASE_URL` /
