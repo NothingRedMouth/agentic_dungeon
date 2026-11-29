@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import openai
+import pydantic
 
 # (key, rubric text). Criteria are English — the judge model scores most
 # reliably in English; the prose under review is Russian (see "language").
@@ -85,14 +86,78 @@ def extract_json(text: str) -> dict:
     raise ValueError(f"judge returned no parseable JSON: {text[:200]!r}")
 
 
+class JudgeVerdict(pydantic.BaseModel):
+    """The BNF of a judge's reply — what ``grade`` must get back.
+
+    Validates *structure and range* so a malformed or out-of-rubric verdict
+    raises instead of being silently recorded. ``scores``/``overall`` are
+    ``float`` (a judge may emit ``4.5``); a value outside ``1..5`` is rejected.
+    Unknown criteria are dropped and missing ones default to ``0.0`` in
+    :func:`parse_judge` (not here), so a partial-but-valid reply — e.g. the
+    model drops a criterion — still grades rather than failing.
+    """
+
+    scores: dict[str, float]
+    overall: float | None = None
+    rationale: str = ""
+
+    @pydantic.field_validator("scores")
+    @classmethod
+    def _scores_in_range(cls, v: dict[str, float]) -> dict[str, float]:
+        for key, score in v.items():
+            if not 1 <= score <= 5:
+                raise ValueError(f"score {key!r}={score} is outside 1..5")
+        return v
+
+    @pydantic.field_validator("overall")
+    @classmethod
+    def _overall_in_range(cls, v: float | None) -> float | None:
+        if v is not None and not 1 <= v <= 5:
+            raise ValueError(f"overall={v} is outside 1..5")
+        return v
+
+
+def _verdict_json_schema() -> dict:
+    """JSON schema for a guided-decoding backend (``guided_json``).
+
+    Forces *exactly* the rubric's criteria keys at generation time on a serve
+    that supports it. A no-op on a serve without a guided backend — the
+    validate-after model (:class:`JudgeVerdict`) is what guarantees a conforming
+    verdict everywhere.
+    """
+    return {
+        "type": "object",
+        "properties": {
+            "scores": {
+                "type": "object",
+                "properties": {key: {"type": "integer", "minimum": 1, "maximum": 5} for key, _ in CRITERIA},
+                "required": [key for key, _ in CRITERIA],
+                "additionalProperties": False,
+            },
+            "overall": {"type": "integer", "minimum": 1, "maximum": 5},
+            "rationale": {"type": "string"},
+        },
+        "required": ["scores", "overall", "rationale"],
+        "additionalProperties": False,
+    }
+
+
 def parse_judge(name: str, text: str) -> JudgeResult:
-    """Turn a judge's raw reply into a :class:`JudgeResult`."""
-    data = extract_json(text)
-    raw = data.get("scores", {}) or {}
-    scores = {key: float(raw.get(key, 0.0)) for key, _ in CRITERIA}
-    overall = data.get("overall")
-    overall = float(overall) if overall is not None else sum(scores.values()) / len(scores)
-    return JudgeResult(judge=name, scores=scores, overall=overall, rationale=str(data.get("rationale", "")))
+    """Turn a judge's raw reply into a :class:`JudgeResult`.
+
+    Validates the reply against :class:`JudgeVerdict` (structure + 1..5 range; a
+    bad verdict raises), then maps onto the fixed rubric: unknown criteria are
+    dropped and missing ones default to ``0.0``.
+    """
+    verdict = JudgeVerdict.model_validate(extract_json(text))
+    raw = verdict.scores
+    scores = {key: raw.get(key, 0.0) for key, _ in CRITERIA}
+    overall = (
+        verdict.overall
+        if verdict.overall is not None
+        else sum(scores.values()) / len(scores)
+    )
+    return JudgeResult(judge=name, scores=scores, overall=overall, rationale=verdict.rationale)
 
 
 class NarrativeJudge:
@@ -123,6 +188,10 @@ class NarrativeJudge:
                 {"role": "user", "content": prompt},
             ],
             temperature=self._temperature,
+            # Ask a guided-decoding-capable serve to force the verdict schema at
+            # generation time. A no-op on vLLM without a guided backend — the
+            # validate-after JudgeVerdict is what guarantees a conforming reply.
+            extra_body={"guided_json": _verdict_json_schema()},
             # The model emits a "reasoning" phase before the verdict (~500-600
             # tokens on this rubric); the budget must clear that plus the small
             # JSON, or ``content`` comes back empty (finish_reason="length").

@@ -9,10 +9,11 @@ round cap.
 import json
 from types import SimpleNamespace
 
+import pydantic
 import pytest
 
 from src.gm.agent import GMAgent, CompositeToolHandler, gm_tool_specs
-from src.gm.tools import InMemoryToolHandler, RecordingToolHandler
+from src.gm.tools import InMemoryToolHandler, RecordingToolHandler, SpawnEntityArgs
 
 
 class RulesStub:
@@ -151,3 +152,13 @@ def test_recording_tool_handler_logs_dispatch():
     assert rec.calls[1][1] == {"id": "e1", "hp_delta": -5}
     # pass-through: the inner handler applied the damage for real
     assert inner.entities["e1"]["hp"] == 2
+
+
+def test_spawn_entity_accepts_valid_kind():
+    assert SpawnEntityArgs(name="Goblin", kind="monster", hp=7).kind == "monster"
+
+
+def test_spawn_entity_rejects_unknown_kind():
+    # kind is a closed enum; a free-form creature name is a malformed arg.
+    with pytest.raises(pydantic.ValidationError):
+        SpawnEntityArgs(name="Goblin", kind="wolf", hp=7)

@@ -12,7 +12,7 @@ GM agent loop depends only on this protocol, so the two teams stay decoupled.
 from __future__ import annotations
 
 import random
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 import pydantic
 
@@ -47,7 +47,9 @@ class ListEntitiesArgs(pydantic.BaseModel):
 
 class SpawnEntityArgs(pydantic.BaseModel):
     name: str
-    kind: str = pydantic.Field(description="One of: monster, npc, player, object.")
+    kind: Literal["monster", "npc", "player", "object"] = pydantic.Field(
+        description="One of: monster, npc, player, object."
+    )
     hp: int
     ac: int | None = None
 

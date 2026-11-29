@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pydantic
 import pytest
 
 from evals.judge import CRITERIA, NarrativeJudge, build_prompt, extract_json, parse_judge
@@ -67,6 +68,18 @@ def test_parse_judge_ignores_unknown_criteria():
     r = parse_judge("j", '{"scores":{"rules":4,"bogus":1},"overall":4,"rationale":"x"}')
     assert "bogus" not in r.scores
     assert set(r.scores) == {key for key, _ in CRITERIA}
+
+
+def test_parse_judge_rejects_out_of_range_score():
+    # A score outside the 1..5 rubric is a malformed verdict, not a data point.
+    with pytest.raises(pydantic.ValidationError):
+        parse_judge("j", '{"scores":{"rules":9},"overall":4,"rationale":"x"}')
+
+
+def test_parse_judge_rejects_non_numeric_score():
+    # A score that is not a number fails validation rather than coerced silently.
+    with pytest.raises(pydantic.ValidationError):
+        parse_judge("j", '{"scores":{"rules":"abc"},"overall":4,"rationale":"x"}')
 
 
 def test_grade_uses_client_and_parses():
