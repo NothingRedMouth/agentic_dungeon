@@ -12,7 +12,13 @@ from types import SimpleNamespace
 import pydantic
 import pytest
 
-from evals.judge import CRITERIA, NarrativeJudge, build_prompt, extract_json, parse_judge
+from evals.judge import (
+    CRITERIA,
+    NarrativeJudge,
+    build_prompt,
+    extract_json,
+    parse_judge,
+)
 
 
 def _client_returning(text: str) -> SimpleNamespace:

@@ -1,0 +1,10 @@
+# Ruff configuration for agentic_dungeon.
+#
+# There is no per-file rule selection here: we keep ruff's default rule set
+# and only whitelist the one idiom ruff's defaults flag incorrectly.
+
+[lint.flake8-bugbear]
+# FastAPI expresses dependency injection by calling `Depends(...)` / `Query(...)`
+# in an endpoint's argument defaults. B008 flags any function call in a default,
+# which is a false positive for these two.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query"]

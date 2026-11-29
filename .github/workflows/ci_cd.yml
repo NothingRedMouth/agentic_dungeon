@@ -29,7 +29,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run linter (Ruff)
-        run: ruff check src tests
+        run: ruff check src backend tests
 
       - name: Run tests (Pytest)
         run: python -m pytest -v
