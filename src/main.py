@@ -1,11 +1,12 @@
 from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
 
 from src.config import settings
 from src.gm.agent import DEFAULT_SYSTEM_PROMPT, CompositeToolHandler, GMAgent
 from src.gm.tools import InMemoryToolHandler
 from src.rag.retriever import Retriever, RulesToolHandler
 
-app = FastAPI(title="AgenticDungeon API", version="0.2.0")
+app = FastAPI(title="AgenticDungeon API", version="0.3.0")
 
 # The agent is built lazily on the first /api/v1/action call: the RAG models
 # (Qwen3 embedder + reranker, CPU) and the vLLM client are expensive to create,
@@ -42,12 +43,20 @@ def health_check():
     return {"status": "ok", "service": "agentic-dungeon-backend"}
 
 
+class ActionRequest(BaseModel):
+    """One player turn. ``history`` is the prior conversation, client-managed so
+    the API stays stateless; persistent session storage is the backend seam."""
+
+    prompt: str
+    history: list[dict[str, str]] = []
+
+
 @app.post("/api/v1/action")
-def game_action(prompt: str):
+def game_action(req: ActionRequest):
     """Run one player action through the GM agent; return the DM's narrative."""
     agent = _get_agent()
     try:
-        narrative = agent.act(prompt)
+        narrative = agent.act(req.prompt, history=req.history)
     except Exception as e:  # noqa: BLE001  # API boundary: any agent/upstream failure -> 502, not a crash
         raise HTTPException(status_code=502, detail=f"GM agent failed: {type(e).__name__}: {e}")
     return {"narrative": narrative}

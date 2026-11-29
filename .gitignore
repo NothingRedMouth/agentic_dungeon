@@ -7,10 +7,11 @@ __pycache__/
 .mypy_cache/
 .venv/
 
-# Data / models / logs
+# Data / models / logs / scratch
 data/
 *.log
 core
+tmp/
 
 # Qdrant runtime index (149 MB, regenerable via src.rag.indexer)
 infra/qdrant/

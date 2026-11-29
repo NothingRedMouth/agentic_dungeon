@@ -36,6 +36,6 @@ def test_game_action(monkeypatch):
     )
     monkeypatch.setattr("src.main._get_agent", lambda: mock_agent)
 
-    response = client.post("/api/v1/action?prompt=Атаковать")
+    response = client.post("/api/v1/action", json={"prompt": "Атаковать"})
     assert response.status_code == 200
     assert response.json()["narrative"] == "Вы атакуете врага."
