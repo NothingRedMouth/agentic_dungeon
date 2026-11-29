@@ -26,6 +26,9 @@ venv/
 # Node
 node_modules/
 frontend/dist/
+# Frontend Vite env (VITE_USE_API); frontend/.env.example is the tracked template.
+frontend/.env
+frontend/.env.local
 
 # Локальные отчёты и office-документы (сознательно не в репозитории)
 Отчет_*.md
