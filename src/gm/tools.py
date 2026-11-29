@@ -152,3 +152,23 @@ class InMemoryToolHandler:
             e["ac"] = a.ac
         self.entities[id] = e
         return dict(e)
+
+
+class RecordingToolHandler:
+    """Wrap any :class:`ToolHandler` to record every call it dispatches.
+
+    ``GMAgent.act`` returns only the narrative, so this is the seam for
+    *observability*: which tools the DM invoked, with the parsed args and each
+    result. Used by the eval harness (``evals``) and by a frontend that wants to
+    show "the DM rolled a d20 -> 17". Composes over the ``CompositeToolHandler``
+    the API already uses; the wrapped handler is unchanged behaviorally.
+    """
+
+    def __init__(self, inner: ToolHandler) -> None:
+        self.inner = inner
+        self.calls: list[tuple[str, dict[str, Any], Any]] = []
+
+    def handle(self, name: str, args: dict[str, Any]) -> Any:
+        result = self.inner.handle(name, args)
+        self.calls.append((name, args, result))
+        return result

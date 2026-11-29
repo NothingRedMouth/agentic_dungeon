@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.gm.agent import GMAgent, CompositeToolHandler, gm_tool_specs
-from src.gm.tools import InMemoryToolHandler
+from src.gm.tools import InMemoryToolHandler, RecordingToolHandler
 
 
 class RulesStub:
@@ -126,3 +126,28 @@ def test_raises_when_no_final_reply():
     client = MockOpenAI([_msg(tool_calls=[_tc("x", "roll_dice", {"sides": 20})]) for _ in range(10)])
     with pytest.raises(RuntimeError, match="tool rounds"):
         _agent(client, max_tool_rounds=3).act("go")
+
+
+def test_recording_tool_handler_logs_dispatch():
+    inner = InMemoryToolHandler(
+        {"e1": {"id": "e1", "name": "Goblin", "kind": "monster", "hp": 7, "max_hp": 7, "ac": 15}}
+    )
+    rec = RecordingToolHandler(CompositeToolHandler(state=inner, rules=RulesStub()))
+    client = MockOpenAI(
+        [
+            _msg(
+                tool_calls=[
+                    _tc("t1", "roll_dice", {"sides": 20}),
+                    _tc("t2", "update_entity", {"id": "e1", "hp_delta": -5}),
+                ]
+            ),
+            _msg(content="The goblin reels back."),
+        ]
+    )
+    GMAgent(client=client, model="m", handler=rec, tools=gm_tool_specs()).act("Attack the goblin.")
+    # every dispatched call is recorded, in order
+    assert [n for n, _a, _r in rec.calls] == ["roll_dice", "update_entity"]
+    # parsed args are captured
+    assert rec.calls[1][1] == {"id": "e1", "hp_delta": -5}
+    # pass-through: the inner handler applied the damage for real
+    assert inner.entities["e1"]["hp"] == 2

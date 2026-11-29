@@ -104,6 +104,48 @@ levers that cut it from ~24s to ~5.5s are `FUSED_TOP_K=15` (rerank only the top
 RRF candidates) and `RERANK_MAX_CHARS=900` (score a bounded prefix, return the
 full text) — see `src/rag/models.py`. A GPU reranker is the next step.
 
+## Evals & regression testing
+
+Two layers, kept separate on purpose:
+
+**Deterministic** (CI, ~3s, no LLM/GPU/index). `tests/` drives the agent loop,
+tool dispatch, history, and the `RecordingToolHandler` observability seam with a
+mocked OpenAI client and an in-memory scene:
+
+```bash
+.venv/bin/python -m pytest
+```
+
+**Behavioral** (on-demand, live stack). `evals/` is the regression harness. It
+builds the *exact* agent the API uses — real vLLM client, real RAG retriever,
+real tools — wraps the tool handler in a `RecordingToolHandler`, and scores a
+fixed D&D 5e scenario suite on **tool choice**: which tools a correct DM must
+call for a given player action. That is the measurable signal; it moves when the
+model, system prompt, or tool descriptions change.
+
+```bash
+.venv/bin/python -m evals.run_eval              # one pass per scenario
+.venv/bin/python -m evals.run_eval --repeat 3   # stabler number
+.venv/bin/python -m evals.run_eval --only rule_lookup,attack_roll
+.venv/bin/python -m evals.run_eval --verbose    # print the DM narration
+```
+
+| Scenario        | A correct GM must call                    |
+|-----------------|-------------------------------------------|
+| `attack_roll`   | `roll_dice`                               |
+| `rule_lookup`   | `search_rules`                            |
+| `spawn_monster` | `spawn_entity`                            |
+| `apply_damage`  | `update_entity` (seeded goblin)           |
+| `ability_check` | `roll_dice`                               |
+| `scene_survey`  | `list_entities` (seeded scene)            |
+| `multi_attack`  | `roll_dice` ×2 (seeded orc)               |
+
+**Baseline** (`nvidia/Qwen3.8-27B-NVFP4`): **7/7 (100%) in ~69s.** The LLM is the
+variable, so the run is non-deterministic — treat the aggregate pass rate
+(preferably `--repeat 3`) as the number to compare after a change. Exit code is
+0 iff the pass rate meets `--min-pass-rate` (default 1.0), so it drops into CI
+once the stack is up.
+
 ## Project layout
 
 ```
@@ -117,6 +159,9 @@ src/
     models.py    embedder, reranker, RRF, hybrid scoring
     indexer.py   build the Qdrant index from the SRD
     retriever.py Retriever + the search_rules tool spec
+evals/
+  scenarios.py   the fixed D&D 5e scenario suite (tool-choice assertions)
+  run_eval.py    the live-stack regression harness
 tests/
 data/srd/        the OGL SRD corpus
 ```
