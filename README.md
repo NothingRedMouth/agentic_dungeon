@@ -1,5 +1,7 @@
 # Agentic Dungeon
 
+[English](README.md) | [Русский](README.ru.md)
+
 An AI Game Master for D&D 5e — and beyond. An LLM DM grounded in the System
 Reference Document via RAG, which calls tools itself: it checks the rules, rolls
 dice, and keeps the scene's entities (HP/AC/conditions) accurate. The core ML
@@ -116,12 +118,14 @@ mocked OpenAI client and an in-memory scene:
 .venv/bin/python -m pytest
 ```
 
-**Behavioral** (on-demand, live stack). `evals/` is the regression harness. It
-builds the *exact* agent the API uses — real vLLM client, real RAG retriever,
-real tools — wraps the tool handler in a `RecordingToolHandler`, and scores a
-fixed D&D 5e scenario suite on **tool choice**: which tools a correct DM must
-call for a given player action. That is the measurable signal; it moves when the
-model, system prompt, or tool descriptions change.
+**Behavioral — tool choice** (on-demand, live stack). `evals/run_eval.py` builds
+the *exact* agent the API uses — real vLLM client, real RAG retriever, real
+tools — wraps the tool handler in a `RecordingToolHandler`, and scores a fixed
+D&D 5e scenario suite on **tool choice**: which tools a correct DM must call.
+Two scenarios are **multi-turn** (`encounter`, `social_bluff`): the harness
+replays the recorded history so the DM keeps scene memory across turns, and a
+per-turn expected tool set is scored. That is the measurable signal; it moves
+when the model, system prompt, or tool descriptions change.
 
 ```bash
 .venv/bin/python -m evals.run_eval              # one pass per scenario
@@ -130,21 +134,43 @@ model, system prompt, or tool descriptions change.
 .venv/bin/python -m evals.run_eval --verbose    # print the DM narration
 ```
 
-| Scenario        | A correct GM must call                    |
-|-----------------|-------------------------------------------|
-| `attack_roll`   | `roll_dice`                               |
-| `rule_lookup`   | `search_rules`                            |
-| `spawn_monster` | `spawn_entity`                            |
-| `apply_damage`  | `update_entity` (seeded goblin)           |
-| `ability_check` | `roll_dice`                               |
-| `scene_survey`  | `list_entities` (seeded scene)            |
-| `multi_attack`  | `roll_dice` ×2 (seeded orc)               |
+| Scenario        | A correct GM must call                              |
+|-----------------|-----------------------------------------------------|
+| `attack_roll`   | `roll_dice`                                         |
+| `rule_lookup`   | `search_rules`                                      |
+| `spawn_monster` | `spawn_entity`                                      |
+| `apply_damage`  | `update_entity` (seeded goblin)                     |
+| `ability_check` | `roll_dice`                                         |
+| `scene_survey`  | `list_entities` (seeded scene)                      |
+| `multi_attack`  | `roll_dice` ×2 (seeded orc)                         |
+| `encounter`     | turn 1 `spawn_entity`+`search_rules`, turn 2 `roll_dice` |
+| `social_bluff`  | turn 1 `roll_dice`, turn 2 `search_rules`           |
 
-**Baseline** (`nvidia/Qwen3.8-27B-NVFP4`): **7/7 (100%) in ~69s.** The LLM is the
-variable, so the run is non-deterministic — treat the aggregate pass rate
-(preferably `--repeat 3`) as the number to compare after a change. Exit code is
-0 iff the pass rate meets `--min-pass-rate` (default 1.0), so it drops into CI
-once the stack is up.
+**Behavioral — narrative judge** (on-demand). Because tool choice alone can't
+grade *prose*, a second model grades each scenario's player↔DM flow on five
+rubrics — rules accuracy, consistency, player-response, narrative quality,
+language quality (1–5, plus an overall). By default the judge is the *same*
+endpoint the DM runs on; point it at a different, ideally stronger, model with
+`--judge-model` (`@@` separates base URL from model name). The DM's *own*
+`search_rules` calls are listed in the judge prompt as grounding evidence:
+
+```bash
+.venv/bin/python -m evals.run_eval --judge
+.venv/bin/python -m evals.run_eval --judge --judge-model http://localhost:9998/v1@@other/Model
+```
+
+`evals/judge.py` parses the verdict into a `JudgeResult` and prints a per-judge
+mean table over the criteria. `tests/test_judge.py` pins the JSON parsing
+deterministically (no live LLM).
+
+**Baseline** (`nvidia/Qwen3.8-27B-NVFP4`, `--repeat 3`): **20/27 (74%).**
+`rule_lookup`, `spawn_monster`, `scene_survey` pass 3/3; `attack_roll`,
+`ability_check`, `multi_attack`, `encounter`, `social_bluff` pass 2/3;
+`apply_damage` is the outlier at 1/3 — the DM often narrates a hit without
+calling `update_entity`. The LLM is the variable, so the run is non-deterministic:
+treat the aggregate pass rate (preferably `--repeat 3`) as the number to compare
+after a change. Exit code is 0 iff the pass rate meets `--min-pass-rate`
+(default 1.0), so it drops into CI once the stack is up.
 
 ## Project layout
 
@@ -160,9 +186,11 @@ src/
     indexer.py   build the Qdrant index from the SRD
     retriever.py Retriever + the search_rules tool spec
 evals/
-  scenarios.py   the fixed D&D 5e scenario suite (tool-choice assertions)
-  run_eval.py    the live-stack regression harness
+  scenarios.py   the fixed D&D 5e scenario suite (multi-turn tool-choice assertions)
+  judge.py       the narrative judge — a second LLM grades the player↔DM flow
+  run_eval.py    the live-stack regression harness (tool choice + optional judge)
 tests/
+  test_judge.py  deterministic JSON-parse tests for the narrative judge
 data/srd/        the OGL SRD corpus
 ```
 
