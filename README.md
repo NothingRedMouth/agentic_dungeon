@@ -21,11 +21,11 @@ flowchart TD
         UI["Player UI"]
         DMS["DungeonMasterService<br/>one interface, two impls"]
         MOCK["MockDM<br/>canned replies + client d20"]
-        HTTP["HttpDM<br/>Vite → :8000, line-by-line pacing"]
+        HTTP["HttpDM<br/>Vite → :8001, session-based"]
     end
 
-    subgraph BE["Backend · FastAPI :8000"]
-        ACT["POST /api/v1/action<br/>{ prompt, history }"]
+    subgraph BE["Player backend · FastAPI :8001"]
+        SES["POST /api/v1/sessions<br/>POST /sessions/{id}/actions"]
         HLT["GET /health"]
         CONF["config.py · .env"]
     end
@@ -46,19 +46,18 @@ flowchart TD
     subgraph ST["Stores & serving"]
         VM["vLLM :9999<br/>Qwen3.8-27B-NVFP4<br/>MTP · FP8 KV · prefix cache"]
         QD["Qdrant :6333<br/>dnd_rules · ~2k SRD passages"]
-        MEM["InMemoryToolHandler<br/>scene state (dict)"]
-        PG["Postgres :5432<br/>persistence seam (backend)"]
+        SQ["SQLite<br/>session + scene state"]
     end
 
     UI --> DMS
     DMS -->|"VITE_USE_API=true"| HTTP
     DMS -->|"offline"| MOCK
-    HTTP -- "JSON" --> ACT
+    HTTP -- "{ prompt }" --> SES
     HLT -. "dependency-free" .-> CONF
-    ACT --> L
+    SES --> L
     L --> TOOLS
     TOOLS -- "search_rules" --> R
-    TOOLS -- "dice / entities" --> MEM
+    TOOLS -- "dice / entities" --> SQ
     L <-->|"chat/completions · tools + results"| VM
     R --> BM
     R --> DE
@@ -66,7 +65,7 @@ flowchart TD
     DE --> FF
     FF --> RR
     RR -- "top-8 passages" --> L
-    MEM -. "swap in, no loop change" .-> PG
+    SES -- "history + scene" --> SQ
 ```
 
 A player action drives the GM agent's tool loop. It grounds the narrative in the
@@ -81,8 +80,8 @@ reranked by a Qwen3 reranker (CPU) down to 8 passages.
 |----------|------|------------|
 | vLLM     | 9999 | `nvidia/Qwen3.8-27B-NVFP4`, OpenAI-compatible; MTP speculative decode, FP8 KV, prefix caching |
 | Qdrant   | 6333 | Hybrid vector store, collection `dnd_rules` (~2k SRD v5.1 passages) |
-| FastAPI  | 8000 | The GM API: `/health`, `/api/v1/action` |
-| Postgres | 5432 | *Backend lane* — persistent scene / session state |
+| Player backend (FastAPI) | 8001 | The session API the UI uses: `/health`, `/api/v1/sessions`, `/sessions/{id}/actions`; SQLite session + scene state |
+| Core ML API (FastAPI) | 8000 | Stateless `/api/v1/action` — direct agent access, used by the evals and `tests/` |
 
 ## Running the stack
 
@@ -97,16 +96,22 @@ reranked by a Qwen3 reranker (CPU) down to 8 passages.
   --kv-cache-dtype fp8 --enable-prefix-caching --gpu-memory-utilization 0.95
 ```
 
-**API + Qdrant + Postgres** — currently run from this repo's venv:
+**Player backend** (the API the UI talks to) — from this repo's venv:
+
+```bash
+.venv/bin/python -m uvicorn backend.app:app --host 0.0.0.0 --port 8001
+```
+
+**Core ML API** (stateless, optional — direct agent access / evals):
 
 ```bash
 .venv/bin/python -m uvicorn src.main:app --host 0.0.0.0 --port 8000
 ```
 
-`docker-compose.yml` defines the same three services (plus volumes) for the
-CI/CD lane. ⚠️ It does **not** set `LLM_BASE_URL` / `LLM_MODEL`, so a composed
-API cannot reach a separate vLLM host yet — wire those two env vars before
-compose is a drop-in run path.
+`docker-compose.yml` runs the player backend + Qdrant (named volumes,
+healthchecks) for the CI/CD lane. It reads `.env` (copy from `.env.example`);
+with `host.docker.internal` mapped, `LLM_BASE_URL=http://host.docker.internal:9999/v1`
+reaches a vLLM you run on the host GPU.
 
 **RAG index** — built once from the SRD corpus:
 
@@ -116,28 +121,28 @@ data/srd/OGL-SRD5/D&D 5E SRD v5.1 Compilation.md  →  src.rag.indexer  →  Qdr
 
 ## API
 
-`POST /api/v1/action` — one player turn. The conversation is **stateless**: the
-client owns `history` (append each turn and send it back), so session
-persistence is a clean backend seam.
+The player backend (`:8001`) is **session-based**: it owns the conversation
+history and the scene state in SQLite, so a turn is a single `{ prompt }` and the
+client never ships history. (The stateless core ML API on `:8000` takes
+`{ prompt, history[] }` instead — see [Core ML](#core-ml).)
+
+Session flow:
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/action \
-  -H 'Content-Type: application/json' \
-  -d '{"prompt": "I search the room.", "history": []}'
+# 1. open a session
+curl -X POST http://localhost:8001/api/v1/sessions \
+  -H 'Content-Type: application/json' -d '{"prompt_profile": "default"}'
+#    -> {"session_id": "..."}
+
+# 2. one player turn
+curl -X POST http://localhost:8001/api/v1/sessions/{session_id}/actions \
+  -H 'Content-Type: application/json' -d '{"prompt": "I search the room."}'
+#    -> {"narrative": "str", ...}
 ```
 
-Request:
-
-```json
-{ "prompt": "str", "history": [{ "role": "user|assistant", "content": "str" }] }
-```
-
-Response:
-
-```json
-{ "narrative": "str" }
-```
-
+Request: `{"prompt": "str"}`. Response: `{"narrative": "str", …}`. Also:
+`GET /api/v1/sessions`, `GET /api/v1/sessions/{id}` (history + scene),
+`DELETE /api/v1/sessions/{id}`, and `GET /api/v1/prompts` / `/api/v1/plugins`.
 Any agent/upstream failure returns `502` with a `detail` — never a crash.
 
 ## Latency (measured, RTX 5090)
@@ -225,7 +230,7 @@ after a change. Exit code is 0 iff the pass rate meets `--min-pass-rate`
 ```
 src/
   config.py        env-driven settings (ports, models, retrieval knobs)
-  main.py          FastAPI app + /api/v1/action
+  main.py          stateless core ML API (POST /api/v1/action)
   gm/
     agent.py       GMAgent — the tool loop over the LLM
     tools.py       game-state tools + InMemoryToolHandler (scene state)
@@ -234,6 +239,13 @@ src/
     chunker.py     SRD passage chunking
     indexer.py     build the Qdrant index from the SRD
     retriever.py   Retriever + the search_rules tool spec
+backend/
+  app.py           the player backend FastAPI app (:8001, session API)
+  service.py       GameBackend — session + turn orchestration
+  storage.py       SQLiteSessionStore — session + scene persistence
+  prompts.py       prompt profiles
+  plugins.py       plugin registry
+  tests/           backend unit tests
 evals/
   scenarios.py     the fixed D&D 5e scenario suite (multi-turn tool-choice assertions)
   judge.py         the narrative judge — a second LLM grades the player↔DM flow
@@ -261,8 +273,8 @@ a clean seam to the next.
 
 | Lane     | Owns                                                                | Lives in                                                         |
 |----------|---------------------------------------------------------------------|------------------------------------------------------------------|
-| Core ML  | vLLM serving, RAG retrieval/rerank, the GM agent tool loop          | `src/gm/`, `src/rag/`, `evals/`                                 |
-| Backend  | the FastAPI API, service hosting, the stateless→persistent seam     | `src/main.py`, `docker-compose.yml`, `Dockerfile`, `requirements.txt` |
+| Core ML  | vLLM serving, RAG retrieval/rerank, the GM agent tool loop, the stateless core API | `src/gm/`, `src/rag/`, `src/main.py`, `evals/` |
+| Backend  | the player-facing session API, service hosting, SQLite persistence  | `backend/`, `docker-compose.yml`, `Dockerfile`, `requirements.txt` |
 | Frontend | the player-facing React + Electron client                            | `frontend/`                                                     |
 | CI/CD    | quality gates, Docker→GHCR image pipeline, deploy simulation         | `.github/workflows/ci_cd.yml`                                   |
 
@@ -274,25 +286,27 @@ retrieval (Qwen3 dense + BM25, fused by RRF), the top 15 reranked to 8 by a Qwen
 cross-encoder on CPU; the `GMAgent` tool loop runs the six game tools
 (`search_rules`, `roll_dice`, `spawn_entity`, `update_entity`, `get_entity`,
 `list_entities`). This lane owns the model choice and the retrieval/rerank knobs
-(`src/config.py`). Deep dives: [Running the stack](#running-the-stack),
+(`src/config.py`). Its `src/main.py` is the stateless core API
+(`POST /api/v1/action`) — direct/eval access to the same agent, distinct from the
+player-facing session API in the backend lane. Deep dives: [Running the stack](#running-the-stack),
 [Latency](#latency--measured-rtx-5090),
 [Evals & regression testing](#evals--regression-testing).
 
 ### Backend
 
-The API and its hosting. `src/main.py` is a FastAPI app (`AgenticDungeon API`,
-v0.3.0) exposing `GET /health` and `POST /api/v1/action` — see [API](#api). The
-conversation is **stateless** (the client owns `history`); the agent is built
-lazily on the first action call (the RAG models and vLLM client are expensive to
-create, and `/health` must stay dependency-free), with a finite vLLM timeout
-(180s read / 5s connect, 2 retries) so a dropped upstream returns `502`, not a
-crash. Scene state lives in `InMemoryToolHandler`; **persistent session + scene
-state → Postgres is the open seam** this lane owns. Hosting scaffolding is in
-`docker-compose.yml` (backend + `postgres:16-alpine` + `qdrant`, with healthchecks
-and named volumes), `Dockerfile` (python:3.11-slim → `uvicorn src.main:app :8000`),
-`requirements.txt`, and `.env.example`. Compose does not yet set `LLM_BASE_URL` /
-`LLM_MODEL`, so it is scaffolding until those point at a real vLLM host, and the
-backend image runs RAG on CPU (see the `requirements.txt` note on CPU torch).
+The player-facing API and its hosting. `backend/app.py` is the FastAPI app
+(`Agentic Dungeon Player Backend`, `:8001`) — the session API the UI uses, see
+[API](#api). A turn is `POST /api/v1/sessions/{id}/actions` with a single
+`{ prompt }`; the **backend owns** the conversation history and the scene state
+(HP/AC/conditions), persisted to SQLite via `SQLiteSessionStore`, so clients never
+ship history. The GM agent is built lazily on the first request (the RAG models
+and vLLM client are expensive, and `/health` must stay dependency-free), with a
+finite vLLM timeout so a dropped upstream returns `502`, not a crash. Hosting is
+in `docker-compose.yml` (player backend + Qdrant, named volumes, healthchecks),
+`Dockerfile` (python:3.11-slim → `uvicorn backend.app:app :8001`),
+`requirements.txt`, and `.env.example`; the image runs RAG on CPU (the
+`requirements.txt` note on CPU torch). The stateless core ML API (`src/main.py`,
+`:8000`) is the Core ML lane's direct/eval interface to the same agent.
 
 ### Frontend
 
@@ -300,11 +314,12 @@ The player-facing client — chat with the GM, the party roster, and a 3D d20.
 React 19 + TypeScript, Vite 6, Zustand (persist), Three.js + Cannon-es (the
 physics die), Framer Motion, React Markdown; it runs in a browser or as an
 Electron 33 desktop app (electron-builder: Linux AppImage/DEB, Windows NSIS,
-macOS DMG). It talks to the backend through the `DungeonMasterService` seam:
-`VITE_USE_API=true` selects the live `HttpDungeonMasterService`, which posts each
-turn to `/api/v1/action` (Vite-proxied to `:8000`) and paces the returned
-narrative line-by-line; without that flag the offline `MockDungeonMasterService`
-runs the UI with no backend at all. From `frontend/`: `npm install`,
+macOS DMG). It talks to the player backend through the `DungeonMasterService` seam:
+`VITE_USE_API=true` selects the live `HttpDungeonMasterService`, which lazily
+opens a session, posts each turn's `{ prompt }` to
+`/api/v1/sessions/{id}/actions` (Vite-proxied to `:8001`), persists the
+`session_id` across reloads, and resets it on "new game"; without that flag the
+offline `MockDungeonMasterService` runs the UI with no backend at all. From `frontend/`: `npm install`,
 `npm run dev` (browser), `npm run electron:dev` / `electron:build` (desktop),
 `npm run build`, `npm run lint`. Full details in `frontend/README.md`
 (+ `README.ru.md`).
@@ -313,8 +328,8 @@ runs the UI with no backend at all. From `frontend/`: `npm install`,
 
 `.github/workflows/ci_cd.yml`, triggered on push to `main` and
 `feature/rag-gm-agent` and on PR to `main`. Three jobs, in order:
-1. **`lint-and-test`** — `ruff check src tests` + `python -m pytest`, Python 3.11
-   on `ubuntu-latest`.
+1. **`lint-and-test`** — `ruff check src backend tests` + `python -m pytest`,
+   Python 3.11 on `ubuntu-latest`.
 2. **`build-image`** — builds the `Dockerfile` → `ghcr.io/<repo>`; tags (branch,
    PR, SHA, and `latest` on the default branch); pushes on push, builds-only on
    PR.
