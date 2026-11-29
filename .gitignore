@@ -23,8 +23,10 @@ __pycache__/
 venv/
 .venv/
 
-# Node.js / Electron / Vite.js
-frontend/node_modules
-frontend/dist
-frontend/release
-frontend/.env
+# Node
+node_modules/
+frontend/dist/
+
+# Локальные отчёты и office-документы (сознательно не в репозитории)
+Отчет_*.md
+Отчет_*.docx

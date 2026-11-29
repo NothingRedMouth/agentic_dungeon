@@ -16,9 +16,19 @@ _agent: GMAgent | None = None
 
 
 def _build_agent() -> GMAgent:
+    import httpx
     import openai
 
-    client = openai.OpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key)
+    # Finite read timeout so a dropped/aborted vLLM connection fails fast (502)
+    # instead of the client blocking forever on a dead socket. 180s comfortably
+    # covers the longest single tool round (long reasoning + generation); connect
+    # is short because vLLM is local. Retries ride on fresh connections.
+    client = openai.OpenAI(
+        base_url=settings.llm_base_url,
+        api_key=settings.llm_api_key,
+        timeout=httpx.Timeout(180.0, connect=5.0),
+        max_retries=2,
+    )
     handler = CompositeToolHandler(
         state=InMemoryToolHandler(),
         rules=RulesToolHandler(Retriever()),

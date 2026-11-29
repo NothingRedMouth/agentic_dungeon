@@ -4,9 +4,14 @@
 
 An AI Game Master for D&D 5e — and beyond. An LLM DM grounded in the System
 Reference Document via RAG, which calls tools itself: it checks the rules, rolls
-dice, and keeps the scene's entities (HP/AC/conditions) accurate. The core ML
-stack — model serving + RAG + the GM agent + API — lives here; the frontend and
-persistent session storage plug in at the seams below.
+dice, and keeps the scene's entities (HP/AC/conditions) accurate.
+
+The whole product lives in this one repository, split into four team lanes:
+**core ML** (model serving, RAG retrieval, the GM agent), **backend** (the
+FastAPI API, service hosting, the persistence seam), **frontend** (the
+player-facing React + Electron client), and **CI/CD** (quality gates and the
+image pipeline). Each lane is laid out in [Team lanes](#team-lanes); the core-ML
+stack is covered in depth in the sections between the two.
 
 ## Architecture
 
@@ -176,35 +181,102 @@ after a change. Exit code is 0 iff the pass rate meets `--min-pass-rate`
 
 ```
 src/
-  config.py      env-driven settings (ports, models, retrieval knobs)
-  main.py        FastAPI app + /api/v1/action
+  config.py        env-driven settings (ports, models, retrieval knobs)
+  main.py          FastAPI app + /api/v1/action
   gm/
-    agent.py     GMAgent — the tool loop over the LLM
-    tools.py     game-state tools + InMemoryToolHandler (scene state)
+    agent.py       GMAgent — the tool loop over the LLM
+    tools.py       game-state tools + InMemoryToolHandler (scene state)
   rag/
-    models.py    embedder, reranker, RRF, hybrid scoring
-    indexer.py   build the Qdrant index from the SRD
-    retriever.py Retriever + the search_rules tool spec
+    models.py      embedder, reranker, RRF, hybrid scoring
+    chunker.py     SRD passage chunking
+    indexer.py     build the Qdrant index from the SRD
+    retriever.py   Retriever + the search_rules tool spec
 evals/
-  scenarios.py   the fixed D&D 5e scenario suite (multi-turn tool-choice assertions)
-  judge.py       the narrative judge — a second LLM grades the player↔DM flow
-  run_eval.py    the live-stack regression harness (tool choice + optional judge)
+  scenarios.py     the fixed D&D 5e scenario suite (multi-turn tool-choice assertions)
+  judge.py         the narrative judge — a second LLM grades the player↔DM flow
+  run_eval.py      the live-stack regression harness (tool choice + optional judge)
 tests/
-  test_judge.py  deterministic JSON-parse tests for the narrative judge
-data/srd/        the OGL SRD corpus
+  test_main.py     API tests — /health + /api/v1/action with a mocked GM agent
+  test_gm_agent.py GM agent loop — tool dispatch, history, max-rounds, recording
+  test_judge.py    deterministic JSON-parse tests for the narrative judge
+frontend/          React + Electron client (see frontend/README.md)
+  src/             main.tsx, domain.ts, store.ts, services/ (GM service), ui/
+  electron/        main.cjs + preload.cjs — the desktop shell
+.github/
+  workflows/
+    ci_cd.yml      lint + tests + Docker→GHCR image + staging simulation
+infra/
+  qdrant/          local Qdrant storage (the dnd_rules collection)
+data/srd/          the OGL SRD corpus
+.env.example       environment template
 ```
 
-## Team seams
+## Team lanes
 
-- **Player backend (`backend/`).** Persistent sessions, history and scene state in
-  SQLite (Postgres seam), versioned prompt profiles and plugins on top of
-  `GMAgent`; a separate FastAPI service on `:8001`. See `backend/README.md`.
-- **Statelessness → persistence.** `history` is client-managed; persistent
-  sessions + scene state move to Postgres behind `InMemoryToolHandler`.
-- **CI/CD.** Compose + Dockerfile + GitHub Actions. Add `LLM_BASE_URL` /
-  `LLM_MODEL` to the backend service so it reaches vLLM. The backend image runs
-  RAG on CPU — install CPU torch in the Dockerfile for a leaner build (see the
-  `requirements.txt` note).
-- **Frontend.** Talks to `:8000`; owns the conversation loop (building
-  `history`).
-- **Core ML.** vLLM model choice + RAG retrieval/rerank — this repo.
+The repository is one product owned by four lanes. Each has a clear surface and
+a clean seam to the next.
+
+| Lane     | Owns                                                                | Lives in                                                         |
+|----------|---------------------------------------------------------------------|------------------------------------------------------------------|
+| Core ML  | vLLM serving, RAG retrieval/rerank, the GM agent tool loop          | `src/gm/`, `src/rag/`, `evals/`                                 |
+| Backend  | the FastAPI API, service hosting, the stateless→persistent seam     | `src/main.py`, `docker-compose.yml`, `Dockerfile`, `requirements.txt` |
+| Frontend | the player-facing React + Electron client                            | `frontend/`                                                     |
+| CI/CD    | quality gates, Docker→GHCR image pipeline, deploy simulation         | `.github/workflows/ci_cd.yml`                                   |
+
+### Core ML
+
+The brain. vLLM serves `nvidia/Qwen3.8-27B-NVFP4` (OpenAI-compatible, `:9999`);
+RAG grounds it — Qdrant collection `dnd_rules` (~2k SRD passages), hybrid
+retrieval (Qwen3 dense + BM25, fused by RRF), the top 15 reranked to 8 by a Qwen3
+cross-encoder on CPU; the `GMAgent` tool loop runs the six game tools
+(`search_rules`, `roll_dice`, `spawn_entity`, `update_entity`, `get_entity`,
+`list_entities`). This lane owns the model choice and the retrieval/rerank knobs
+(`src/config.py`). Deep dives: [Running the stack](#running-the-stack),
+[Latency](#latency--measured-rtx-5090),
+[Evals & regression testing](#evals--regression-testing).
+
+### Backend
+
+The API and its hosting. `src/main.py` is a FastAPI app (`AgenticDungeon API`,
+v0.3.0) exposing `GET /health` and `POST /api/v1/action` — see [API](#api). The
+conversation is **stateless** (the client owns `history`); the agent is built
+lazily on the first action call (the RAG models and vLLM client are expensive to
+create, and `/health` must stay dependency-free), with a finite vLLM timeout
+(180s read / 5s connect, 2 retries) so a dropped upstream returns `502`, not a
+crash. Scene state lives in `InMemoryToolHandler`; **persistent session + scene
+state → Postgres is the open seam** this lane owns. Hosting scaffolding is in
+`docker-compose.yml` (backend + `postgres:16-alpine` + `qdrant`, with healthchecks
+and named volumes), `Dockerfile` (python:3.11-slim → `uvicorn src.main:app :8000`),
+`requirements.txt`, and `.env.example`. Compose does not yet set `LLM_BASE_URL` /
+`LLM_MODEL`, so it is scaffolding until those point at a real vLLM host, and the
+backend image runs RAG on CPU (see the `requirements.txt` note on CPU torch).
+
+### Frontend
+
+The player-facing client — chat with the GM, the party roster, and a 3D d20.
+React 19 + TypeScript, Vite 6, Zustand (persist), Three.js + Cannon-es (the
+physics die), Framer Motion, React Markdown; it runs in a browser or as an
+Electron 33 desktop app (electron-builder: Linux AppImage/DEB, Windows NSIS,
+macOS DMG). It talks to the backend through the `DungeonMasterService` seam:
+`VITE_USE_API=true` selects the live `HttpDungeonMasterService`, which posts each
+turn to `/api/v1/action` (Vite-proxied to `:8000`) and paces the returned
+narrative line-by-line; without that flag the offline `MockDungeonMasterService`
+runs the UI with no backend at all. From `frontend/`: `npm install`,
+`npm run dev` (browser), `npm run electron:dev` / `electron:build` (desktop),
+`npm run build`, `npm run lint`. Full details in `frontend/README.md`
+(+ `README.ru.md`).
+
+### CI/CD
+
+`.github/workflows/ci_cd.yml`, triggered on push to `main` and
+`feature/rag-gm-agent` and on PR to `main`. Three jobs, in order:
+1. **`lint-and-test`** — `ruff check src tests` + `python -m pytest`, Python 3.11
+   on `ubuntu-latest`.
+2. **`build-image`** — builds the `Dockerfile` → `ghcr.io/<repo>`; tags (branch,
+   PR, SHA, and `latest` on the default branch); pushes on push, builds-only on
+   PR.
+3. **`deploy-simulation`** — `main`-only staging simulation (currently an echo
+   placeholder, not a real deploy).
+
+The deterministic test layer is what keeps it green without a GPU or live LLM —
+see [Evals & regression testing](#evals--regression-testing).
