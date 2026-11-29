@@ -4,24 +4,38 @@ services:
     container_name: dnd_backend
     ports:
       - "8000:8000"
+    env_file:
+      - .env
     environment:
-      - POSTGRES_URL=postgresql://dnd_user:dnd_pass@postgres:5432/dnd_db
+      - POSTGRES_URL=postgresql://${POSTGRES_USER:-dnd_user}:${POSTGRES_PASSWORD:-dnd_pass}@postgres:5432/${POSTGRES_DB:-dnd_db}
       - QDRANT_URL=http://qdrant:6333
     depends_on:
-      - postgres
-      - qdrant
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
 
   postgres:
     image: postgres:16-alpine
     container_name: dnd_postgres
     environment:
-      - POSTGRES_USER=dnd_user
-      - POSTGRES_PASSWORD=dnd_pass
-      - POSTGRES_DB=dnd_db
+      - POSTGRES_USER=${POSTGRES_USER:-dnd_user}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-dnd_pass}
+      - POSTGRES_DB=${POSTGRES_DB:-dnd_db}
     ports:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dnd_user} -d ${POSTGRES_DB:-dnd_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   qdrant:
     image: qdrant/qdrant:latest
@@ -30,6 +44,11 @@ services:
       - "6333:6333"
     volumes:
       - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/localhost/6333'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
 volumes:
   postgres_data:

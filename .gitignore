@@ -15,3 +15,10 @@ tmp/
 
 # Qdrant runtime index (149 MB, regenerable via src.rag.indexer)
 infra/qdrant/
+.env
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+venv/
+.venv/
